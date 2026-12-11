@@ -11,6 +11,9 @@ const DEFAULT_SETTINGS = {
 const KINDS = ['fix', 'question', 'discuss', 'research'];
 const PAD = 24;
 const MAX_SIDE = 1600;
+// Hub limits are 100 annotations and 30 MB per POST /api/batches; stay well inside them.
+const CHUNK_MAX_ANNOTATIONS = 50;
+const CHUNK_MAX_BYTES = 20 * 1024 * 1024;
 
 // Settings (including the token) live in storage.local. Restrict it to extension pages
 // and this worker so injected content scripts cannot read it.
@@ -46,10 +49,11 @@ async function getSettings() {
 }
 
 class HubError extends Error {
-  constructor(message, status = 0, code = 'hub') {
+  constructor(message, status = 0, code = 'hub', extra = null) {
     super(message);
     this.status = status;
     this.code = code;
+    this.extra = extra; // merged into the error reply (e.g. how many notes were sent)
   }
 }
 
@@ -105,15 +109,24 @@ const shotPut = (id, b64) => idb('readwrite', (s) => s.put(b64, id));
 const shotGet = (id) => idb('readonly', (s) => s.get(id));
 const shotDel = (ids) => idb('readwrite', (s) => { ids.forEach((id) => s.delete(id)); return null; });
 
-// captureVisibleTab is rate limited (2 calls/s); keep captures spaced out.
+// captureVisibleTab is rate limited (2 calls/s); keep captures spaced out. It captures
+// whatever tab is active in the window, so confirm it is still the sender's tab before
+// and after the capture; if not, the capture may show another page and is discarded.
 let lastCapture = 0;
 let captureChain = Promise.resolve();
-function captureTab(windowId) {
+async function isActiveTab(tab) {
+  const [active] = await chrome.tabs.query({ active: true, windowId: tab.windowId });
+  return Boolean(active) && active.id === tab.id;
+}
+function captureTab(tab) {
   const run = async () => {
     const wait = lastCapture + 550 - Date.now();
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    if (!(await isActiveTab(tab))) throw new HubError('tab changed', 0, 'tab_changed');
     lastCapture = Date.now();
-    return chrome.tabs.captureVisibleTab(windowId, { format: 'png' });
+    const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
+    if (!(await isActiveTab(tab))) throw new HubError('tab changed', 0, 'tab_changed');
+    return dataUrl;
   };
   const p = captureChain.then(run, run);
   captureChain = p.catch(() => {});
@@ -128,23 +141,30 @@ function bytesToBase64(bytes) {
   return btoa(bin);
 }
 
-// rect is in viewport CSS pixels; viewport is {width, height} in CSS pixels.
-async function captureCrop(windowId, rect, viewport) {
-  const dataUrl = await captureTab(windowId);
+// rect is in layout-viewport CSS pixels; viewport is {width, height} (innerWidth/Height);
+// visual is {scale, offsetLeft, offsetTop} of window.visualViewport. The captured image
+// covers the visual viewport: layout x maps to image x via (x - offsetLeft) * k, where
+// k = imageWidth / (viewport.width / scale). Unzoomed (scale 1, offsets 0) k = imageWidth / viewport.width.
+async function captureCrop(tab, rect, viewport, visual) {
+  const dataUrl = await captureTab(tab);
   const blob = await (await fetch(dataUrl)).blob();
   const bmp = await createImageBitmap(blob);
   try {
-    const scale = bmp.width / viewport.width; // device pixels per CSS pixel, as captured
-    const x0 = Math.max(0, rect.x - PAD), y0 = Math.max(0, rect.y - PAD);
-    const x1 = Math.min(viewport.width, rect.x + rect.width + PAD);
-    const y1 = Math.min(viewport.height, rect.y + rect.height + PAD);
+    const num = (v, d) => (Number.isFinite(v) ? v : d);
+    const zoom = num(visual && visual.scale, 1) > 0 ? num(visual && visual.scale, 1) : 1;
+    const ox = num(visual && visual.offsetLeft, 0), oy = num(visual && visual.offsetTop, 0);
+    const visW = viewport.width / zoom, visH = viewport.height / zoom; // visual viewport in layout CSS px
+    const k = bmp.width / visW; // image pixels per layout CSS pixel
+    const x0 = Math.max(ox, rect.x - PAD), y0 = Math.max(oy, rect.y - PAD);
+    const x1 = Math.min(ox + visW, rect.x + rect.width + PAD);
+    const y1 = Math.min(oy + visH, rect.y + rect.height + PAD);
     if (x1 - x0 < 1 || y1 - y0 < 1) return null;
-    const sx = Math.round(x0 * scale), sy = Math.round(y0 * scale);
-    const sw = Math.min(bmp.width - sx, Math.round((x1 - x0) * scale));
-    const sh = Math.min(bmp.height - sy, Math.round((y1 - y0) * scale));
+    const sx = Math.round((x0 - ox) * k), sy = Math.round((y0 - oy) * k);
+    const sw = Math.min(bmp.width - sx, Math.round((x1 - x0) * k));
+    const sh = Math.min(bmp.height - sy, Math.round((y1 - y0) * k));
     if (sw < 1 || sh < 1) return null;
-    const k = Math.min(1, MAX_SIDE / Math.max(sw, sh));
-    const ow = Math.max(1, Math.round(sw * k)), oh = Math.max(1, Math.round(sh * k));
+    const m = Math.min(1, MAX_SIDE / Math.max(sw, sh));
+    const ow = Math.max(1, Math.round(sw * m)), oh = Math.max(1, Math.round(sh * m));
     const canvas = new OffscreenCanvas(ow, oh);
     const ctx = canvas.getContext('2d');
     ctx.imageSmoothingQuality = 'high';
@@ -190,13 +210,15 @@ async function addDraft(origin, sender, msg) {
   if (!KINDS.includes(item.kind)) throw new HubError('Unknown kind.');
   const id = `d_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   let shotError = null;
+  let noShot = null;
   let hasShot = false;
   if (msg.capture && sender.tab) {
     try {
-      const b64 = await captureCrop(sender.tab.windowId, msg.capture.rect, msg.capture.viewport);
+      const b64 = await captureCrop(sender.tab, msg.capture.rect, msg.capture.viewport, msg.capture.visual);
       if (b64) { await shotPut(id, b64); hasShot = true; }
     } catch (err) {
-      shotError = `Screenshot failed: ${err.message || err}`;
+      if (err.code === 'tab_changed') noShot = 'tab_changed';
+      else shotError = `Screenshot failed: ${err.message || err}`;
     }
   }
   const draft = {
@@ -208,35 +230,69 @@ async function addDraft(origin, sender, msg) {
     body: clampText(item.body, 20000),
     target: item.target || { type: 'page' },
     has_screenshot: hasShot,
+    ...(noShot ? { no_shot: noShot } : {}),
   };
   const drafts = await withDrafts(origin, (d) => ({ ...d, items: [...d.items, draft] }));
   return { drafts, id, shotError };
 }
 
+const utf8Bytes = (str) => new TextEncoder().encode(str).length;
+
+// One hub POST takes at most 100 annotations / 30 MB, so send consecutive chunks of at
+// most CHUNK_MAX_ANNOTATIONS notes and CHUNK_MAX_BYTES of JSON, in order. Each chunk's
+// drafts are removed as soon as the hub accepts it; a failure leaves the rest in place.
 async function sendDrafts(origin) {
   const s = await getSettings();
   // Read the current drafts without holding the lock during the network call.
   const drafts = await withDrafts(origin);
   if (!drafts.items.length) throw new HubError('Nothing to send.');
-  const annotations = [];
+  const entries = [];
   for (const it of drafts.items) {
     const a = { kind: it.kind, body: it.body, page_url: it.page_url, page_title: it.page_title, target: it.target };
     if (it.has_screenshot) {
       const b64 = await shotGet(it.id);
       if (b64) a.screenshot_png_base64 = b64;
     }
-    annotations.push(a);
+    entries.push({ id: it.id, a, bytes: utf8Bytes(JSON.stringify(a)) + 1 });
   }
-  const payload = { author: s.author || 'gar', annotations };
-  if (drafts.note && drafts.note.trim()) payload.note = drafts.note.trim();
-  const result = await hubFetch('POST', '/api/batches', payload);
-  const sentIds = new Set(drafts.items.map((i) => i.id));
-  const left = await withDrafts(origin, (d) => ({
-    note: d.items.every((i) => sentIds.has(i.id)) ? '' : d.note,
-    items: d.items.filter((i) => !sentIds.has(i.id)),
-  }));
-  await shotDel([...sentIds]).catch(() => {});
-  return { result, drafts: left };
+  const chunks = [];
+  let cur = null;
+  for (const e of entries) {
+    if (!cur || cur.items.length >= CHUNK_MAX_ANNOTATIONS || (cur.bytes + e.bytes > CHUNK_MAX_BYTES && cur.items.length)) {
+      cur = { items: [], bytes: 0 };
+      chunks.push(cur);
+    }
+    cur.items.push(e);
+    cur.bytes += e.bytes;
+  }
+  const total = entries.length;
+  const note = drafts.note && drafts.note.trim() ? drafts.note.trim() : '';
+  const annotationIds = [];
+  const batchIds = [];
+  let sent = 0;
+  for (let i = 0; i < chunks.length; i++) {
+    const payload = { author: s.author || 'gar', annotations: chunks[i].items.map((e) => e.a) };
+    if (i === 0 && note) payload.note = note;
+    let result;
+    try {
+      result = await hubFetch('POST', '/api/batches', payload);
+    } catch (err) {
+      if (err instanceof HubError) {
+        err.extra = { sent, total, drafts: await withDrafts(origin) };
+      }
+      throw err;
+    }
+    const sentIds = new Set(chunks[i].items.map((e) => e.id));
+    await withDrafts(origin, (d) => ({
+      note: i === 0 && d.note === drafts.note ? '' : d.note,
+      items: d.items.filter((it) => !sentIds.has(it.id)),
+    }));
+    await shotDel([...sentIds]).catch(() => {});
+    sent += sentIds.size;
+    if (result && result.annotation_ids) annotationIds.push(...result.annotation_ids);
+    if (result && result.batch_id) batchIds.push(result.batch_id);
+  }
+  return { result: { annotation_ids: annotationIds, batch_ids: batchIds }, drafts: await withDrafts(origin) };
 }
 
 // ---------------------------------------------------------------------------
@@ -358,6 +414,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       error: err.message || String(err),
       status: err.status || 0,
       settings: ['not_configured', 'unreachable', 'auth'].includes(err.code),
+      ...(err.extra || {}),
     }),
   );
   return true;

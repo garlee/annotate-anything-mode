@@ -10,6 +10,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { cpSync, rmSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import zlib from 'node:zlib';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
@@ -101,6 +102,63 @@ async function storedDrafts() {
 
 function pngSize(buf) {
   return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+}
+
+// Minimal PNG decoder (8-bit RGB/RGBA, non-interlaced), enough for the extension's crops.
+function decodePng(buf) {
+  assert.ok(buf.subarray(0, 8).equals(PNG_MAGIC), 'PNG magic');
+  let pos = 8, width = 0, height = 0, depth = 0, colorType = 0, interlace = 0;
+  const idat = [];
+  while (pos < buf.length) {
+    const len = buf.readUInt32BE(pos), type = buf.toString('latin1', pos + 4, pos + 8), data = buf.subarray(pos + 8, pos + 8 + len);
+    if (type === 'IHDR') { width = data.readUInt32BE(0); height = data.readUInt32BE(4); depth = data[8]; colorType = data[9]; interlace = data[12]; }
+    else if (type === 'IDAT') idat.push(data);
+    pos += 12 + len;
+  }
+  assert.ok(depth === 8 && (colorType === 2 || colorType === 6) && interlace === 0, `unsupported PNG (depth ${depth}, type ${colorType})`);
+  const bpp = colorType === 6 ? 4 : 3, stride = width * bpp;
+  const raw = zlib.inflateSync(Buffer.concat(idat));
+  const out = Buffer.alloc(stride * height);
+  for (let y = 0; y < height; y++) {
+    const f = raw[y * (stride + 1)];
+    for (let i = 0; i < stride; i++) {
+      const x = raw[y * (stride + 1) + 1 + i];
+      const a = i >= bpp ? out[y * stride + i - bpp] : 0;
+      const b = y ? out[(y - 1) * stride + i] : 0;
+      const c = y && i >= bpp ? out[(y - 1) * stride + i - bpp] : 0;
+      let v;
+      if (f === 0) v = x;
+      else if (f === 1) v = x + a;
+      else if (f === 2) v = x + b;
+      else if (f === 3) v = x + ((a + b) >> 1);
+      else {
+        const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+        v = x + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c);
+      }
+      out[y * stride + i] = v & 255;
+    }
+  }
+  return { width, height, pixel: (x, y) => Array.from(out.subarray(y * stride + x * bpp, y * stride + x * bpp + 3)) };
+}
+const parseRgb = (css) => css.match(/\d+(\.\d+)?/g).slice(0, 3).map(Number);
+const near = (a, b, tol = 3) => a.every((v, i) => Math.abs(v - b[i]) <= tol);
+
+function seedItems(n) {
+  return Array.from({ length: n }, (_, i) => ({
+    id: `d_seed${String(i).padStart(3, '0')}`, created_at: new Date().toISOString(), page_url: fixtureUrl, page_title: 'Fixture page',
+    kind: 'fix', body: `note ${i}`, target: { type: 'page' }, has_screenshot: false,
+  }));
+}
+// Replace this origin's stored drafts and make the open overlay re-read them (the overlay reloads on window focus).
+async function seedDrafts(n, note = '') {
+  await sw.evaluate(([key, value]) => chrome.storage.local.set({ [key]: value }), [`drafts:${origin}`, { note, items: seedItems(n) }]);
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await waitUntil(async () => (await overlay.text('.aa-send')).trim() === `Send ${n}`, { message: `Send ${n}` });
+}
+async function clearDrafts() {
+  await sw.evaluate((key) => chrome.storage.local.remove(key), `drafts:${origin}`);
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await waitUntil(async () => (await overlay.text('.aa-send')).trim() === 'Send 0', { message: 'Send 0' });
 }
 
 before(async () => {
@@ -264,6 +322,140 @@ test('(f) drafts stay and an error shows when the hub returns 500', async () => 
   }
 });
 
+test('(f2) the screenshot shows the annotated page, not the overlay: solid target colour at the crop centre', async () => {
+  await clearDrafts();
+  const block = await page.locator('#colour-block').boundingBox();
+  const cx = block.x + block.width / 2, cy = block.y + block.height / 2;
+  // The panel must overlap the block centre, otherwise this test could not catch overlay leakage.
+  const panel = await overlay.eval('.aa-panel', function () { const r = this.getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom }; });
+  assert.ok(cx > panel.l && cx < panel.r && cy > panel.t && cy < panel.b, `panel ${JSON.stringify(panel)} must cover block centre ${cx},${cy}`);
+
+  await page.mouse.click(block.x + 20, block.y + 20);
+  await overlay.waitVisible('.aa-popover');
+  await page.keyboard.type('Green block check');
+  await overlay.click('.aa-add');
+  const d = await waitUntil(async () => { const s = await storedDrafts(); return s && s.items.length === 1 && s; }, { message: 'colour draft' });
+  assert.equal(d.items[0].has_screenshot, true);
+  const b64 = await sw.evaluate((id) => shotGet(id), d.items[0].id);
+  const img = decodePng(Buffer.from(b64, 'base64'));
+
+  const green = [0x00, 0xc8, 0x53];
+  const overlayColours = [
+    parseRgb(await overlay.eval('.aa-panel', function () { return getComputedStyle(this).backgroundColor; })),
+    parseRgb(await overlay.eval('.aa-pin', function () { return getComputedStyle(this).backgroundColor; })),
+  ];
+  const mx = Math.floor(img.width / 2), my = Math.floor(img.height / 2);
+  for (let dy = -3; dy <= 3; dy++) {
+    for (let dx = -3; dx <= 3; dx++) {
+      const px = img.pixel(mx + dx, my + dy);
+      assert.ok(near(px, green), `pixel ${mx + dx},${my + dy} is ${px}, expected ${green}`);
+      for (const c of overlayColours) assert.ok(!near(px, c, 8), `overlay colour ${c} leaked into the screenshot`);
+    }
+  }
+});
+
+test('(f3) the popover stays open with the typed text and an error when saving fails, then saves on retry', async () => {
+  await clearDrafts();
+  await sw.evaluate(() => { globalThis.__origAddDraft = addDraft; addDraft = async () => { throw new HubError('boom: storage broke'); }; });
+  try {
+    await page.click('p.target');
+    await overlay.waitVisible('.aa-popover');
+    await page.keyboard.type('Precious typed text');
+    await overlay.click('.aa-add');
+    await overlay.waitVisible('.aa-pop-error');
+    assert.match(await overlay.text('.aa-pop-error'), /boom/);
+    assert.equal(await overlay.count('.aa-popover'), 1, 'popover still open');
+    assert.equal(await overlay.eval('.aa-body-input', function () { return this.value; }), 'Precious typed text');
+    assert.equal((await storedDrafts()), null);
+  } finally {
+    await sw.evaluate(() => { addDraft = globalThis.__origAddDraft; });
+  }
+  await overlay.click('.aa-add');
+  await waitUntil(async () => (await overlay.count('.aa-popover')) === 0, { message: 'popover closed after success' });
+  const d = await waitUntil(async () => { const s = await storedDrafts(); return s && s.items.length === 1 && s; }, { message: 'draft saved on retry' });
+  assert.equal(d.items[0].body, 'Precious typed text');
+});
+
+test('(f4) Esc never discards typed text: it shakes the popover; an empty popover closes', async () => {
+  await clearDrafts();
+  await page.click('p.target');
+  await overlay.waitVisible('.aa-popover');
+  await page.keyboard.press('Escape');
+  await waitUntil(async () => (await overlay.count('.aa-popover')) === 0, { message: 'empty popover closed by Esc' });
+  assert.equal(await overlay.present(), true, 'annotate mode still on');
+
+  await page.click('p.target');
+  await overlay.waitVisible('.aa-popover');
+  await page.keyboard.type('keep me');
+  for (let i = 0; i < 2; i++) {
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(150);
+    assert.equal(await overlay.count('.aa-popover'), 1, `popover open after Esc #${i + 1}`);
+    assert.equal(await overlay.eval('.aa-body-input', function () { return this.value; }), 'keep me');
+    assert.equal(await overlay.eval('.aa-popover', function () { return this.classList.contains('shake'); }), true, 'shaken');
+    assert.equal(await overlay.present(), true);
+  }
+  await overlay.click('.aa-cancel');
+  assert.equal(await overlay.count('.aa-popover'), 0);
+});
+
+test('(f5) 120 drafts are sent as three POSTs of 50/50/20, in order, and the drafts end empty', async () => {
+  await seedDrafts(120, 'Overall words');
+  hub.batchCount = 0;
+  const before = hub.find('POST', '/api/batches').length;
+  await overlay.click('.aa-send');
+  await waitUntil(async () => (await storedDrafts()) === null, { message: 'all drafts sent' });
+  const posts = hub.find('POST', '/api/batches').slice(before);
+  assert.deepEqual(posts.map((p) => p.body.annotations.length), [50, 50, 20]);
+  assert.deepEqual(posts.flatMap((p) => p.body.annotations.map((a) => a.body)), seedItems(120).map((i) => i.body));
+  assert.equal(posts[0].body.note, 'Overall words');
+  assert.equal(posts[1].body.note, undefined);
+  assert.equal(posts[2].body.note, undefined);
+  await waitUntil(async () => (await overlay.count('.aa-draft-item')) === 0, { message: 'empty list' });
+});
+
+test('(f6) a 500 on the 2nd POST leaves exactly the 70 unsent drafts and reports 50 sent', async () => {
+  await seedDrafts(120, 'Overall words');
+  hub.batchCount = 0;
+  hub.failBatchNumber = 2;
+  const before = hub.find('POST', '/api/batches').length;
+  try {
+    await overlay.click('.aa-send');
+    await overlay.waitVisible('.aa-draft-error');
+    await waitUntil(async () => /Sent 50 of 120/.test(await overlay.text('.aa-draft-error')), { message: 'sent count shown' });
+    assert.match(await overlay.text('.aa-draft-error'), /500/);
+  } finally {
+    hub.failBatchNumber = 0;
+  }
+  assert.equal(hub.find('POST', '/api/batches').length - before, 2, 'stopped after the failing POST');
+  const d = await storedDrafts();
+  assert.deepEqual(d.items.map((i) => i.body), seedItems(120).slice(50).map((i) => i.body));
+  assert.equal(d.note, '', 'overall note went with the first chunk');
+  assert.equal((await overlay.text('.aa-send')).trim(), 'Send 70');
+  assert.equal(await overlay.count('.aa-draft-item'), 70);
+  await clearDrafts();
+});
+
+test('(f7) while a send is in flight, editing, deleting and the Overall note are disabled, then re-enabled', async () => {
+  await seedDrafts(2, 'note');
+  hub.batchDelay = 800;
+  try {
+    await overlay.click('.aa-send');
+    await waitUntil(async () => (await overlay.text('.aa-send')).trim() === 'Sending…', { message: 'sending state' });
+    assert.equal(await overlay.eval('.aa-edit', function () { return this.disabled; }), true);
+    assert.equal(await overlay.eval('.aa-delete', function () { return this.disabled; }), true);
+    assert.equal(await overlay.eval('.aa-overall-note', function () { return this.disabled; }), true);
+    await waitUntil(async () => (await storedDrafts()) === null, { message: 'send finished' });
+  } finally {
+    hub.batchDelay = 0;
+  }
+  assert.equal(await overlay.eval('.aa-overall-note', function () { return this.disabled; }), false);
+  await seedDrafts(1);
+  assert.equal(await overlay.eval('.aa-edit', function () { return this.disabled; }), false);
+  assert.equal(await overlay.eval('.aa-delete', function () { return this.disabled; }), false);
+  await clearDrafts();
+});
+
 test('(g) Threads shows a seeded agent reply with its author, and a reply posts a human message', async () => {
   const t0 = new Date(Date.now() - 120000).toISOString();
   const t1 = new Date(Date.now() - 60000).toISOString();
@@ -312,3 +504,57 @@ test('(h) Esc exits annotate mode and normal clicks work again', async () => {
   await page.waitForURL(`${hub.url}/other.html`);
 });
 
+
+test('(i) in annotate mode a click over an iframe annotates the iframe element; the inner button does not fire until Esc', async () => {
+  await page.goto(fixtureUrl); // (h) ended on the other page
+  await toggle();
+  await overlay.waitVisible('.aa-panel');
+  const box = await page.locator('#frame').boundingBox();
+  // Centre of the button inside the frame (20px margin, 200x60).
+  await page.mouse.click(box.x + 20 + 100, box.y + 20 + 30);
+  await overlay.waitVisible('.aa-popover');
+  assert.match(await overlay.text('.aa-pop-target'), /^<iframe>/);
+  assert.equal(await page.evaluate(() => window.__frameClicks || 0), 0, 'inner handler must not fire');
+  await overlay.click('.aa-cancel');
+
+  await page.keyboard.press('Escape');
+  await waitUntil(async () => !(await overlay.present()), { message: 'overlay removed' });
+  await page.frameLocator('#frame').locator('#inner').click();
+  assert.equal(await page.evaluate(() => window.__frameClicks || 0), 1, 'inner button works after exit');
+});
+
+test('(j) a capture is discarded when the sender is no longer the active tab; the draft says so', async () => {
+  const args = { origin, fixtureUrl };
+  const run = (a) => sw.evaluate(async ({ origin, fixtureUrl }) => {
+    const [tab] = await chrome.tabs.query({ url: fixtureUrl });
+    const r = await addDraft(origin, { tab }, {
+      item: { kind: 'fix', body: 'tab check', page_url: fixtureUrl, page_title: 'Fixture page', target: { type: 'page' } },
+      capture: { rect: { x: 100, y: 100, width: 100, height: 100 }, viewport: { width: 1000, height: 600 }, visual: { scale: 1, offsetLeft: 0, offsetTop: 0 } },
+    });
+    return r.drafts.items[r.drafts.items.length - 1];
+  }, a);
+
+  const control = await run(args);
+  assert.equal(control.has_screenshot, true, 'control: active tab gets a screenshot');
+
+  const other = await context.newPage();
+  await other.goto('about:blank');
+  await other.bringToFront();
+  let discarded;
+  try {
+    discarded = await run(args);
+  } finally {
+    await other.close();
+    await page.bringToFront();
+  }
+  assert.equal(discarded.has_screenshot, false);
+  assert.equal(discarded.no_shot, 'tab_changed');
+  assert.equal(discarded.body, 'tab check');
+
+  await toggle();
+  await overlay.waitVisible('.aa-panel');
+  await waitUntil(async () => (await overlay.count('.aa-noshot')) === 1, { message: 'no-screenshot note' });
+  assert.match(await overlay.text('.aa-noshot'), /no screenshot .* tab changed/);
+  await page.keyboard.press('Escape');
+  await sw.evaluate((key) => chrome.storage.local.remove(key), `drafts:${origin}`);
+});

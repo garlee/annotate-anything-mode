@@ -40,6 +40,10 @@ const FIXTURE = `<!doctype html>
     </div></div>
   </section>
 </main>
+<!-- A solid, distinctive colour that must show up in screenshots of it (see the screenshot test). -->
+<div id="colour-block" style="position:absolute;left:780px;top:300px;width:440px;height:300px;background:#00c853"></div>
+<iframe id="frame" style="position:absolute;left:24px;top:540px;width:320px;height:100px;border:0;background:#eee"
+  srcdoc="<button id='inner' style='width:200px;height:60px;margin:20px' onclick='parent.__frameClicks=(parent.__frameClicks||0)+1'>Inner button</button>"></iframe>
 <script>
   window.__clicks = 0;
   document.getElementById('action-btn').addEventListener('click', () => { window.__clicks += 1; });
@@ -63,6 +67,9 @@ export async function startMockHub({ token }) {
     messages: [],
     projects: [],
     batchStatus: 201,
+    batchDelay: 0, // ms to hold each batch response
+    failBatchNumber: 0, // fail the Nth batch POST (1-based, counted from batchCount = 0)
+    batchCount: 0,
     url: '',
   };
 
@@ -109,6 +116,9 @@ export async function startMockHub({ token }) {
     const now = new Date().toISOString();
     let m;
     if (req.method === 'POST' && url.pathname === '/api/batches') {
+      hub.batchCount += 1;
+      if (hub.batchDelay) await new Promise((r) => setTimeout(r, hub.batchDelay));
+      if (hub.failBatchNumber && hub.batchCount === hub.failBatchNumber) { json(res, 500, { error: 'mock failure' }); return; }
       if (hub.batchStatus !== 201) { json(res, hub.batchStatus, { error: 'mock failure' }); return; }
       const batchId = rid('b');
       const ids = [];

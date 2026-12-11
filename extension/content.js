@@ -189,6 +189,12 @@
     return parts.join(' > ');
   }
 
+  // Pinch zoom: the captured image covers the visual viewport, not the layout viewport.
+  function visualInfo() {
+    const v = window.visualViewport;
+    if (!v) return { scale: 1, offsetLeft: 0, offsetTop: 0 };
+    return { scale: v.scale, offsetLeft: v.offsetLeft, offsetTop: v.offsetTop };
+  }
   function viewportInfo() {
     return {
       width: window.innerWidth,
@@ -378,6 +384,7 @@ textarea.aa-field::placeholder { color: var(--muted); opacity: .8; }
 .aa-label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin: 0 0 6px; }
 .aa-error { color: var(--danger); background: var(--danger-soft); border-radius: 6px; padding: 6px 9px; font-size: 12px; }
 .aa-error button { text-decoration: underline; font-weight: 600; }
+.aa-noshot { font-size: 11px; color: var(--muted); margin-top: 2px; }
 .aa-muted { color: var(--muted); }
 .aa-kbd { font-size: 11px; color: var(--muted); }
 
@@ -489,7 +496,11 @@ textarea.aa-field::placeholder { color: var(--muted); opacity: .8; }
   function setPageCursor(kind) {
     try {
       if (!cursorSheet) cursorSheet = new CSSStyleSheet();
-      cursorSheet.replaceSync(kind ? `html, html * { cursor: ${kind} !important; }` : '');
+      // Frames get pointer-events: none so a click lands on the page behind them (their
+      // inner documents never see it); elementFrom() maps that click to the frame element.
+      cursorSheet.replaceSync(kind
+        ? `html, html * { cursor: ${kind} !important; } iframe, frame, embed, object { pointer-events: none !important; }`
+        : '');
       if (!document.adoptedStyleSheets.includes(cursorSheet)) {
         document.adoptedStyleSheets = [...document.adoptedStyleSheets, cursorSheet];
       }
@@ -657,13 +668,15 @@ textarea.aa-field::placeholder { color: var(--muted); opacity: .8; }
           h('div', { class: 'aa-item-meta' },
             h('span', { class: 'aa-tag', 'data-kind': it.kind }, KIND_LABEL[it.kind] || it.kind),
             h('span', { class: 'aa-path', title: it.page_url }, here ? 'This page' : pathOf(it.page_url))),
-          h('div', { class: 'aa-item-text' }, it.body)),
+          h('div', { class: 'aa-item-text' }, it.body),
+          it.no_shot === 'tab_changed' ? h('div', { class: 'aa-noshot' }, 'no screenshot \u2014 tab changed') : null),
           h('div', { class: 'aa-item-actions' },
-            h('button', { class: 'aa-iconbtn aa-edit', title: 'Edit', 'aria-label': 'Edit', onclick: () => editDraft(it) }, icon('edit')),
-            h('button', { class: 'aa-iconbtn aa-delete', title: 'Delete', 'aria-label': 'Delete', onclick: () => deleteDraft(it) }, icon('trash'))));
+            h('button', { class: 'aa-iconbtn aa-edit', title: 'Edit', 'aria-label': 'Edit', disabled: ui.sending, onclick: () => editDraft(it) }, icon('edit')),
+            h('button', { class: 'aa-iconbtn aa-delete', title: 'Delete', 'aria-label': 'Delete', disabled: ui.sending, onclick: () => deleteDraft(it) }, icon('trash'))));
       }));
     }
     if (document.activeElement !== host || shadow.activeElement !== els.note) els.note.value = drafts.note || '';
+    els.note.disabled = ui.sending;
     const n = items.length;
     els.sendBtn.textContent = ui.sending ? 'Sending…' : `Send ${n}`;
     els.sendBtn.disabled = ui.sending || n === 0;
@@ -776,17 +789,19 @@ textarea.aa-field::placeholder { color: var(--muted); opacity: .8; }
     body.placeholder = KINDS.find((k) => k.id === kind).placeholder;
     const addBtn = h('button', { class: 'aa-btn primary aa-add', onclick: () => commitPopover() }, mode === 'edit' ? 'Save' : 'Add');
     addBtn.disabled = !body.value.trim();
+    const error = h('div', { class: 'aa-error aa-pop-error', role: 'alert', hidden: true });
     const el = h('div', { class: 'aa-popover ui', role: 'dialog', 'aria-label': mode === 'edit' ? 'Edit note' : 'New note' },
       h('div', { class: 'aa-pop-title' },
         h('strong', {}, mode === 'edit' ? 'Edit note' : 'New note'),
         h('span', { class: 'aa-pop-target', title: selection ? selection.label : '' }, selection ? selection.label : '')),
       h('div', { class: 'aa-chips', role: 'group', 'aria-label': 'Kind' }, chips),
       body,
+      error,
       h('div', { class: 'aa-pop-foot' },
         h('span', { class: 'aa-kbd' }, `${IS_MAC ? '⌘' : 'Ctrl'}+Enter to ${mode === 'edit' ? 'save' : 'add'}`),
         h('button', { class: 'aa-btn aa-cancel', onclick: () => closePopover() }, 'Cancel'),
         addBtn));
-    popover = { el, selection, mode, draft: opts.draft || null, body, getKind: () => kind };
+    popover = { el, selection, mode, draft: opts.draft || null, body, error, addBtn, busy: false, getKind: () => kind };
     els.popLayer.replaceChildren(el);
     positionPopover();
     body.focus({ preventScroll: true });
@@ -832,26 +847,40 @@ textarea.aa-field::placeholder { color: var(--muted); opacity: .8; }
   }
 
   async function commitPopover() {
-    if (!popover) return;
-    const text = popover.body.value.trim();
+    if (!popover || popover.busy) return;
+    const pop = popover;
+    const text = pop.body.value.trim();
     if (!text) { shakePopover(); return; }
-    const kind = popover.getKind();
-    if (popover.mode === 'edit') {
-      const id = popover.draft.id;
-      closePopover();
-      const res = await send('drafts:update', { id, kind, body: text });
+    const kind = pop.getKind();
+    pop.busy = true;
+    pop.addBtn.disabled = true;
+    pop.error.hidden = true;
+    // The popover stays open until the extension confirms the save, so typed text is
+    // never lost to a failure.
+    const fail = (res) => {
+      pop.busy = false;
+      pop.addBtn.disabled = !pop.body.value.trim();
+      if (popover !== pop) return;
+      pop.error.replaceChildren(...errorContent(errOf(res, 'Could not save the note.')));
+      pop.error.hidden = false;
+    };
+    if (pop.mode === 'edit') {
+      if (ui.sending) { fail({ error: 'A send is in progress. Edit again once it finishes.' }); return; }
+      const res = await send('drafts:update', { id: pop.draft.id, kind, body: text });
+      if (!res.ok) { fail(res); return; }
+      if (popover === pop) closePopover();
       applyDraftResult(res);
       return;
     }
-    const sel = popover.selection;
+    const sel = pop.selection;
     const target = sel.target();
     const vr = sel.viewRect();
-    closePopover();
     const capture = {
       rect: { x: vr.left, y: vr.top, width: vr.width, height: vr.height },
       viewport: { width: window.innerWidth, height: window.innerHeight },
+      visual: visualInfo(),
     };
-    // Hide the overlay for the captured frame.
+    // Hide the overlay (popover included) for the captured frame.
     host.style.setProperty('display', 'none', 'important');
     await nextFrame();
     await nextFrame();
@@ -860,8 +889,10 @@ textarea.aa-field::placeholder { color: var(--muted); opacity: .8; }
       capture,
     });
     if (host) host.style.setProperty('display', 'block', 'important');
+    if (!res.ok) { fail(res); return; }
+    if (popover === pop) closePopover();
     applyDraftResult(res);
-    if (res.ok && res.shotError) toast(res.shotError);
+    if (res.shotError) toast(res.shotError);
   }
 
   function applyDraftResult(res) {
@@ -891,6 +922,7 @@ textarea.aa-field::placeholder { color: var(--muted); opacity: .8; }
   }
 
   function editDraft(it) {
+    if (ui.sending) return;
     const here = it.page_url === location.href;
     const selection = here ? {
       label: squash(it.target && (it.target.selected_text || it.target.text_snippet) || (it.target && it.target.type) || '', 60),
@@ -900,6 +932,7 @@ textarea.aa-field::placeholder { color: var(--muted); opacity: .8; }
   }
 
   async function deleteDraft(it) {
+    if (ui.sending) return;
     const res = await send('drafts:delete', { id: it.id });
     applyDraftResult(res);
   }
@@ -938,7 +971,11 @@ textarea.aa-field::placeholder { color: var(--muted); opacity: .8; }
       toast(`Sent ${n} note${n === 1 ? '' : 's'} to the hub.`);
       refreshThreads();
     } else {
-      ui.draftError = errOf(res, 'Send failed.');
+      // Earlier parts may have gone through before a later one failed.
+      if (res.drafts) drafts = res.drafts;
+      const err = errOf(res, 'Send failed.');
+      if (res.total > 1) err.text += ` Sent ${res.sent || 0} of ${res.total} notes; the rest are still drafts.`;
+      ui.draftError = err;
     }
     renderPanel();
   }
@@ -1155,7 +1192,17 @@ textarea.aa-field::placeholder { color: var(--muted); opacity: .8; }
     e.stopImmediatePropagation();
   }
 
+  const FRAME_SELECTOR = 'iframe, frame, embed, object';
   function elementFrom(e) {
+    // Frames are click-through in annotate mode, so find one under the pointer ourselves.
+    let frame = null, best = Infinity;
+    for (const f of document.querySelectorAll(FRAME_SELECTOR)) {
+      const r = f.getBoundingClientRect();
+      if (r.width < 1 || r.height < 1) continue;
+      if (e.clientX < r.left || e.clientX >= r.right || e.clientY < r.top || e.clientY >= r.bottom) continue;
+      if (r.width * r.height <= best) { best = r.width * r.height; frame = f; }
+    }
+    if (frame) return frame;
     let t = e.target;
     if (t && t.nodeType !== 1) t = t.parentElement;
     return t && t.nodeType === 1 ? t : null;
@@ -1232,7 +1279,12 @@ textarea.aa-field::placeholder { color: var(--muted); opacity: .8; }
 
   function onKeyDown(e) {
     if (e.key !== 'Escape') return;
-    if (popover) { intercept(e); closePopover(); return; }
+    if (popover) {
+      intercept(e);
+      if (popover.body.value.trim()) shakePopover(); // never discard typed text; Cancel does that
+      else closePopover();
+      return;
+    }
     if (ui.textMode) { intercept(e); setTextMode(false); return; }
     intercept(e);
     deactivate();
