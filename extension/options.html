@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Annotate Anything — Settings</title>
+<link rel="stylesheet" href="options.css">
+</head>
+<body>
+<main>
+  <header>
+    <img src="icons/icon48.png" alt="" width="32" height="32">
+    <div>
+      <h1>Annotate Anything</h1>
+      <p class="muted">Connect to your hub, then press <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd> (<kbd>⌥</kbd><kbd>⇧</kbd><kbd>A</kbd> on Mac) on any page.</p>
+    </div>
+  </header>
+
+  <section class="card">
+    <h2>Hub</h2>
+    <form id="hub-form" autocomplete="off">
+      <label for="hubUrl">Hub URL</label>
+      <input id="hubUrl" type="url" required spellcheck="false" placeholder="https://omarchy.tail8dc11e.ts.net:4477">
+
+      <label for="token">Token</label>
+      <div class="row">
+        <input id="token" type="password" spellcheck="false" placeholder="Paste the hub token">
+        <button type="button" id="reveal" class="secondary">Show</button>
+      </div>
+      <p class="hint">On the hub machine: <code>cat ~/.config/annotate-hub/token</code></p>
+
+      <label for="author">Your name</label>
+      <input id="author" type="text" spellcheck="false" placeholder="gar">
+
+      <div class="actions">
+        <button type="submit" id="save">Save</button>
+        <button type="button" id="test" class="secondary">Test connection</button>
+        <span id="status" role="status" class="status"></span>
+      </div>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2>Project for a site</h2>
+    <p class="muted">Notes from this origin are filed under this project on the hub.</p>
+    <form id="project-form" autocomplete="off">
+      <label for="origin">Site origin</label>
+      <input id="origin" type="url" spellcheck="false" placeholder="https://example.com:8443">
+      <label for="project">Project</label>
+      <input id="project" type="text" spellcheck="false" placeholder="my-project (leave empty to remove)">
+      <div class="actions">
+        <button type="submit" id="save-project">Save project</button>
+        <span id="project-status" role="status" class="status"></span>
+      </div>
+    </form>
+  </section>
+</main>
+<script src="options.js"></script>
+</body>
+</html>
