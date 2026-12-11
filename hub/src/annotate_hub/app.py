@@ -40,7 +40,8 @@ class Hub:
 
 
 class AuthMiddleware:
-    """Bearer token gate (constant-time compare), CORS headers, and the 30 MB request cap."""
+    """Bearer token gate (constant-time compare), CORS headers, the 30 MB request cap and the
+    JSON-only content type rule (415), for REST and /mcp alike."""
 
     def __init__(self, app: ASGIApp, token: str):
         self.app = app
@@ -69,6 +70,11 @@ class AuthMiddleware:
             supplied = headers.get(b"authorization", b"")
             if not hmac.compare_digest(supplied, self.expected):
                 await _respond(send_cors, 401, {"error": "unauthorized"}, [(b"www-authenticate", b"Bearer")])
+                return
+        if method in ("POST", "PUT", "PATCH"):
+            ctype = headers.get(b"content-type", b"").split(b";")[0].strip().lower()
+            if ctype != b"application/json":
+                await _respond(send_cors, 415, {"error": "content type must be application/json"})
                 return
         await self.app(scope, receive, send_cors)
 

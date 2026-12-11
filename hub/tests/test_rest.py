@@ -72,6 +72,9 @@ def test_batch_validation_errors(hub):
 def test_rejects_non_json_content_type(hub):
     r = hub.client.post("/api/batches", content=b"kind=fix", headers={"Content-Type": "text/plain"})
     assert r.status_code == 415
+    r = hub.client.post("/mcp", content=b"hi", headers={
+        "Content-Type": "text/plain", "Accept": "application/json, text/event-stream"})
+    assert r.status_code == 415
 
 
 def test_rejects_oversized_body(hub):
