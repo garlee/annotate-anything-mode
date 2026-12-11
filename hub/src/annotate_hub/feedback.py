@@ -41,12 +41,12 @@ class Feedback:
         return [e for e in self._events if e.seq > start and (project is None or e.project == project)]
 
     async def wait(self, start: int, project: str | None, timeout: float) -> list[Event]:
-        """Events after `start` (matching `project`), or [] once `timeout` seconds pass."""
+        """Events after `start` (matching `project`), or [] if none arrive within `timeout` seconds."""
         async with self._cond:
             try:
                 await asyncio.wait_for(
                     self._cond.wait_for(lambda: bool(self._since(start, project))), timeout
                 )
             except TimeoutError:
-                return []
+                pass  # fall through: anything published as the wait expired still counts
             return self._since(start, project)

@@ -51,6 +51,53 @@ def test_batch_is_all_or_nothing(hub):
     assert list((hub.data_dir / "shots").iterdir()) == []
 
 
+def test_batch_rollback_removes_written_screenshots(hub, monkeypatch):
+    """A failure after the first screenshot was written rolls back rows and deletes the file."""
+    from annotate_hub.store import Store
+
+    real = Store._insert_annotation
+    calls = []
+
+    def flaky(self, *args, **kwargs):
+        if calls:
+            raise RuntimeError("boom")
+        calls.append(1)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Store, "_insert_annotation", flaky)
+    items = [annotation(screenshot_png_base64=PNG_B64), annotation(screenshot_png_base64=PNG_B64)]
+    assert hub.post_batch(items).status_code == 500
+    assert len(calls) == 1
+    assert count_rows(hub, "annotations") == 0
+    assert count_rows(hub, "batches") == 0
+    assert list((hub.data_dir / "shots").iterdir()) == []
+
+
+def test_unspecified_limits_truncate_or_name_the_field(hub):
+    long_title, long_name = "t" * 5000, "n" * 500
+    r = hub.post_batch([annotation(page_title=long_title, project=long_name)], author=long_name)
+    assert r.status_code == 201
+    (a,) = hub.client.get("/api/annotations").json()["annotations"]
+    assert a["page_title"] == "t" * 2000 and a["project"] == "n" * 200 and a["author"] == "n" * 200
+    # a long (but sub-32 KB) URL is accepted
+    url = "https://app.example.test/p?q=" + "a" * 20000
+    assert hub.post_batch([annotation(page_url=url)]).status_code == 201
+    too_long = hub.post_batch([annotation(page_url="https://app.example.test/" + "a" * 33000)])
+    assert too_long.status_code == 400 and too_long.json()["error"] == "page_url too long"
+    bad = hub.post_batch([annotation(page_url="ftp://x/y")])
+    assert bad.json()["error"] == "page_url must be an http(s) URL"
+    # empty after strip still means "not given"
+    r = hub.post_batch([annotation(project="   ")], author="  ")
+    assert r.status_code == 201
+
+
+def test_inbox_forbids_framing(hub):
+    r = hub.client.get("/")
+    assert r.status_code == 200
+    assert r.headers["content-security-policy"] == "frame-ancestors 'none'"
+    assert r.headers["x-frame-options"] == "DENY"
+
+
 def test_batch_validation_errors(hub):
     cases = [
         ([annotation(body="")], 0),

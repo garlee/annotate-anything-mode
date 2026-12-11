@@ -17,6 +17,9 @@ from .store import KINDS, ROLES, STATUSES
 API_VERSION = "1"
 MAX_BODY_BYTES = 30 * 1024 * 1024
 MAX_NOTE_CHARS = 20000
+MAX_URL_CHARS = 32768
+MAX_TITLE_CHARS = 2000
+MAX_NAME_CHARS = 200
 MAX_TARGET_BYTES = 50 * 1024
 MAX_SCREENSHOT_BYTES = 8 * 1024 * 1024
 MAX_BATCH = 100
@@ -55,7 +58,9 @@ async def read_json(request: Request) -> Any:
 # --- field validators -----------------------------------------------------
 
 
-def text(value: Any, name: str, *, required: bool = True, max_len: int = MAX_NOTE_CHARS) -> str | None:
+def text(
+    value: Any, name: str, *, required: bool = True, max_len: int = MAX_NOTE_CHARS, truncate: bool = False
+) -> str | None:
     if value is None and not required:
         return None
     if not isinstance(value, str):
@@ -65,6 +70,8 @@ def text(value: Any, name: str, *, required: bool = True, max_len: int = MAX_NOT
             raise Invalid(f"{name} must not be empty")
         return None
     if len(value) > max_len:
+        if truncate:
+            return value[:max_len]
         raise Invalid(f"{name} is longer than {max_len} characters")
     return value
 
@@ -75,8 +82,20 @@ def choice(value: Any, name: str, options: tuple[str, ...]) -> str:
     return value
 
 
+def agent_name(value: Any) -> str:
+    """Required, non-empty agent name for MCP tools (stripped, at most 200 characters)."""
+    if not isinstance(value, str) or not value.strip():
+        raise Invalid("agent must be a non-empty string")
+    name = value.strip()
+    if len(name) > MAX_NAME_CHARS:
+        raise Invalid(f"agent is longer than {MAX_NAME_CHARS} characters")
+    return name
+
+
 def origin_of(url: Any) -> str:
-    if not isinstance(url, str) or len(url) > 8192:
+    if isinstance(url, str) and len(url) > MAX_URL_CHARS:
+        raise Invalid("page_url too long")
+    if not isinstance(url, str):
         raise Invalid("page_url must be an http(s) URL")
     parts = urlsplit(url)
     if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
@@ -117,8 +136,8 @@ def validate_annotation(raw: Any) -> dict[str, Any]:
         "body": text(raw.get("body"), "body"),
         "page_url": raw.get("page_url"),
         "origin": origin_of(raw.get("page_url")),
-        "page_title": text(raw.get("page_title"), "page_title", required=False, max_len=2000),
-        "project": text(raw.get("project"), "project", required=False, max_len=200),
+        "page_title": text(raw.get("page_title"), "page_title", required=False, max_len=MAX_TITLE_CHARS, truncate=True),
+        "project": text(raw.get("project"), "project", required=False, max_len=MAX_NAME_CHARS, truncate=True),
         "target": target,
         "screenshot": screenshot(raw.get("screenshot_png_base64")),
     }
@@ -140,7 +159,11 @@ async def health(request: Request) -> Response:
 
 
 async def inbox(request: Request) -> Response:
-    return FileResponse(request.app.state.static_dir / "inbox.html", media_type="text/html")
+    return FileResponse(
+        request.app.state.static_dir / "inbox.html",
+        media_type="text/html",
+        headers={"Content-Security-Policy": "frame-ancestors 'none'", "X-Frame-Options": "DENY"},
+    )
 
 
 async def create_batch(request: Request) -> Response:
@@ -149,7 +172,7 @@ async def create_batch(request: Request) -> Response:
     if not isinstance(payload, dict):
         raise Invalid("body must be an object")
     note = text(payload.get("note"), "note", required=False)
-    author = text(payload.get("author"), "author", required=False, max_len=200) or "gar"
+    author = text(payload.get("author"), "author", required=False, max_len=MAX_NAME_CHARS, truncate=True) or "gar"
     raw_items = payload.get("annotations")
     if not isinstance(raw_items, list) or not 1 <= len(raw_items) <= MAX_BATCH:
         raise Invalid(f"annotations must be a list of 1..{MAX_BATCH} items")
@@ -233,7 +256,7 @@ async def post_message(request: Request) -> Response:
     body = text(payload.get("body"), "body")
     role = choice(payload.get("role", "human"), "role", ROLES)
     default_author = "gar" if role == "human" else "agent"
-    author = text(payload.get("author"), "author", required=False, max_len=200) or default_author
+    author = text(payload.get("author"), "author", required=False, max_len=MAX_NAME_CHARS, truncate=True) or default_author
     msg = hub.store.add_message(request.path_params["id"], body, author, role)
     if msg is None:
         return error(404, "annotation not found")

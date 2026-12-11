@@ -92,7 +92,8 @@ async def test_wait_for_feedback_times_out(hub):
         started = time.monotonic()
         result = await s.call_tool("wait_for_feedback", {"timeout_seconds": 1})
         assert 0.9 < time.monotonic() - started < 3
-        assert json.loads(text_of(result)) == {"timed_out": True}
+        payload = json.loads(text_of(result))
+        assert payload["timed_out"] is True and payload["cursor"] == 0
 
 
 async def test_wait_for_feedback_human_message_and_project_filter(hub):
@@ -132,5 +133,70 @@ async def test_wait_for_feedback_sends_progress_heartbeats(hub, monkeypatch):
 
     async with hub.mcp() as s:
         result = await s.call_tool("wait_for_feedback", {"timeout_seconds": 1}, progress_callback=on_progress)
-    assert json.loads(text_of(result)) == {"timed_out": True}
+    assert json.loads(text_of(result))["timed_out"] is True
     assert len(beats) >= 2 and all(total == 1 for _, total in beats)
+
+
+async def test_wait_for_feedback_cursor_and_since(hub):
+    """Events posted between two calls are not lost when the agent passes the cursor back."""
+    async with hub.mcp() as s:
+        first = json.loads(text_of(await s.call_tool("wait_for_feedback", {"timeout_seconds": 0})))
+        assert first == {"timed_out": True, "cursor": 0}
+
+        (a1,) = hub.post_batch([annotation(body="one")]).json()["annotation_ids"]
+        (a2,) = hub.post_batch([annotation(body="two")]).json()["annotation_ids"]
+
+        # Without `since`, these older events are not reported.
+        fresh = json.loads(text_of(await s.call_tool("wait_for_feedback", {"timeout_seconds": 0})))
+        assert fresh["timed_out"] is True and fresh["cursor"] == 2
+
+        started = time.monotonic()
+        got = json.loads(text_of(await s.call_tool("wait_for_feedback", {"since": 0, "timeout_seconds": 10})))
+        assert time.monotonic() - started < 3
+        assert got["timed_out"] is False and got["cursor"] == 2
+        assert {a["id"] for a in got["annotations"]} == {a1, a2}
+
+        # Passing the cursor back skips what was already seen, then waits.
+        again = json.loads(text_of(await s.call_tool("wait_for_feedback", {"since": got["cursor"], "timeout_seconds": 0})))
+        assert again == {"timed_out": True, "cursor": 2}
+        partial = json.loads(text_of(await s.call_tool("wait_for_feedback", {"since": 1, "timeout_seconds": 0})))
+        assert [a["id"] for a in partial["annotations"]] == [a2]
+
+
+async def test_wait_timeout_returns_events_that_arrived(monkeypatch):
+    """An event that lands as the wait expires is returned, not dropped."""
+    from annotate_hub import feedback
+
+    f = feedback.Feedback()
+    await f.publish([("annotation", "an_x", None, None)])
+
+    async def expired(coro, timeout):
+        coro.close()
+        raise TimeoutError
+
+    monkeypatch.setattr(feedback.asyncio, "wait_for", expired)
+    assert [e.annotation_id for e in await f.wait(0, None, 1)] == ["an_x"]
+    assert await f.wait(1, None, 1) == []
+
+
+async def test_mcp_input_validation(hub):
+    (aid,) = hub.post_batch([annotation()]).json()["annotation_ids"]
+
+    async def err(s, tool, args):
+        r = await s.call_tool(tool, args)
+        assert r.is_error, (tool, args)
+        return text_of(r)
+
+    async with hub.mcp() as s:
+        assert "kind must be one of" in await err(s, "list_annotations", {"kind": "bogus"})
+        assert "status must be one of" in await err(s, "list_annotations", {"status": "nope"})
+        assert not (await s.call_tool("list_annotations", {"status": "all", "kind": "fix"})).is_error
+        assert "20000" in await err(s, "reply", {"id": aid, "body": "x" * 20001, "agent": "a"})
+        assert "agent" in await err(s, "reply", {"id": aid, "body": "hi", "agent": "   "})
+        assert "agent" in await err(s, "reply", {"id": aid, "body": "hi", "agent": "a" * 201})
+        assert "20000" in await err(s, "set_status", {"id": aid, "status": "resolved", "agent": "a", "note": "x" * 20001})
+        assert "agent" in await err(s, "set_status", {"id": aid, "status": "resolved", "agent": ""})
+        assert "status must be one of" in await err(s, "set_status", {"id": aid, "status": "bogus", "agent": "a"})
+        assert hub.client.get(f"/api/annotations/{aid}").json()["status"] == "open"
+        ok = await s.call_tool("reply", {"id": aid, "body": "fine", "agent": " bot "})
+        assert not ok.is_error and json.loads(text_of(ok))["author"] == "bot"

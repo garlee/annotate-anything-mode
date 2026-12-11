@@ -47,6 +47,11 @@ API call). CORS preflight `OPTIONS` is answered without a token.
 otherwise it gives up first. While waiting the hub sends a progress notification every 15 s to
 clients that asked for progress.
 
+Every `wait_for_feedback` result carries a `cursor` (the event sequence number), including
+`{"timed_out": true, "cursor": N}`. Pass it back as `since` on the next call: events after it are
+returned immediately if any exist, otherwise the call waits, so nothing posted between calls is
+missed. Without `since`, only feedback created after the call starts is returned.
+
 ## Register with agents
 
 On omarchy use the local URL. From another tailnet machine use

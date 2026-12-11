@@ -12,7 +12,8 @@ from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import ContentBlock, ImageContent, TextContent
 
-from .store import STATUSES
+from .api import Invalid, agent_name, choice, parse_statuses, text
+from .store import KINDS, STATUSES
 
 if TYPE_CHECKING:
     from .app import Hub
@@ -67,6 +68,13 @@ def _line(a: dict[str, Any]) -> str:
 def build_mcp(hub: Hub) -> MCPServer:
     mcp = MCPServer("annotate-hub", instructions=INSTRUCTIONS)
 
+    def checked(fn, *args, **kwargs):
+        """Run a REST validator, surfacing its message as a tool error."""
+        try:
+            return fn(*args, **kwargs)
+        except Invalid as e:
+            raise ToolError(e.message) from None
+
     def need(ann_id: str) -> dict[str, Any]:
         ann = hub.store.get_annotation(ann_id)
         if ann is None:
@@ -99,10 +107,9 @@ def build_mcp(hub: Hub) -> MCPServer:
     ) -> str:
         statuses = None
         if status and status.strip().lower() != "all":
-            statuses = [s.strip() for s in status.split(",") if s.strip()]
-            bad = [s for s in statuses if s not in STATUSES]
-            if bad:
-                raise ToolError(f"unknown status {bad[0]!r}; use {', '.join(STATUSES)}")
+            statuses = checked(parse_statuses, status)
+        if kind:
+            checked(choice, kind, "kind", KINDS)
         rows = hub.store.list_annotations(
             project=project or None, statuses=statuses, kind=kind or None,
             page_url_contains=page_url_contains or None, limit=max(1, min(limit, 500)),
@@ -128,8 +135,8 @@ def build_mcp(hub: Hub) -> MCPServer:
               "(claude-code, codex, vision) and becomes the message author.", structured_output=False)
     async def reply(id: str, body: str, agent: str) -> str:
         need(id)
-        if not body.strip():
-            raise ToolError("body must not be empty")
+        body = checked(text, body, "body")
+        agent = checked(agent_name, agent)
         msg = hub.store.add_message(id, body, agent, "agent")
         return json.dumps(msg)
 
@@ -138,20 +145,27 @@ def build_mcp(hub: Hub) -> MCPServer:
               structured_output=False)
     async def set_status(id: str, status: str, agent: str, note: str | None = None) -> str:
         need(id)
-        if status not in STATUSES:
-            raise ToolError(f"status must be one of {', '.join(STATUSES)}")
+        checked(choice, status, "status", STATUSES)
+        agent = checked(agent_name, agent)
+        note = checked(text, note, "note", required=False)
         ann = hub.store.update_annotation(id, {"status": status})
-        if note and note.strip():
+        if note:
             hub.store.add_message(id, note, agent, "agent")
             ann = hub.store.get_annotation(id)
         return _line(ann)
 
     @mcp.tool(description="Block until Gar sends new feedback: a new annotation, or a new human message on "
-              "any thread, created after this call started (optionally only for one project). Returns them "
-              "as JSON, or {\"timed_out\": true} after timeout_seconds (default 120, max 600). " + KIND_GUIDE,
+              "any thread (optionally only for one project). Returns them as JSON with a `cursor`; "
+              "{\"timed_out\": true} (plus `cursor`) after timeout_seconds (default 120, max 600) when "
+              "nothing arrived. ALWAYS pass the returned `cursor` back as `since` on your next call so "
+              "nothing posted between calls is missed: with `since`, events after it are returned "
+              "immediately if any exist, otherwise the call waits. Without `since` only feedback created "
+              "after this call started is returned. " + KIND_GUIDE,
               structured_output=False)
-    async def wait_for_feedback(ctx: Context, project: str | None = None, timeout_seconds: float = 120) -> str:
-        start = hub.feedback.seq
+    async def wait_for_feedback(
+        ctx: Context, project: str | None = None, timeout_seconds: float = 120, since: int | None = None
+    ) -> str:
+        start = hub.feedback.seq if since is None else max(0, since)
         timeout = max(0.0, min(float(timeout_seconds), MAX_WAIT_SECONDS))
         deadline = time.monotonic() + timeout
         events = []
@@ -162,8 +176,9 @@ def build_mcp(hub: Hub) -> MCPServer:
                 break
             # Keep long waits alive for clients that asked for progress (no-op otherwise).
             await ctx.report_progress(timeout - (deadline - time.monotonic()), timeout, "waiting for feedback")
+        cursor = hub.feedback.seq
         if not events:
-            return json.dumps({"timed_out": True})
+            return json.dumps({"timed_out": True, "cursor": cursor})
         ann_ids = list(dict.fromkeys(e.annotation_id for e in events if e.type == "annotation"))
         msg_events = [e for e in events if e.type == "message"]
         annotations = hub.store.list_annotations(ids=ann_ids, limit=len(ann_ids)) if ann_ids else []
@@ -176,6 +191,7 @@ def build_mcp(hub: Hub) -> MCPServer:
                 messages.append({"annotation": _line(ann), **msg})
         return json.dumps({
             "timed_out": False,
+            "cursor": cursor,
             "annotations": [{**a, "summary": _line(a)} for a in annotations],
             "messages": messages,
         }, ensure_ascii=False)

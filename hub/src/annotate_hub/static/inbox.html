@@ -131,6 +131,7 @@ async function openAnnotation(id) {
   selected = id;
   document.body.classList.add("show-detail");
   const a = await (await api("/api/annotations/" + encodeURIComponent(id))).json();
+  if (selected !== id) return; // another annotation was opened while this one loaded
   const d = $("detail");
   d.innerHTML = `<button id="back">&larr; Back</button>
     <p><span class="chip ${esc(a.kind)}">${esc(a.kind)}</span><span class="chip">${esc(a.status)}</span>
@@ -149,8 +150,10 @@ async function openAnnotation(id) {
   $("back").onclick = () => document.body.classList.remove("show-detail");
   for (const b of d.querySelectorAll("[data-status]")) {
     b.onclick = async () => {
-      await api("/api/annotations/" + encodeURIComponent(id), { method: "PATCH", body: JSON.stringify({ status: b.dataset.status }) });
-      await openAnnotation(id); loadList();
+      try {
+        await api("/api/annotations/" + encodeURIComponent(id), { method: "PATCH", body: JSON.stringify({ status: b.dataset.status }) });
+        await openAnnotation(id); loadList();
+      } catch (e) { $("sendErr").textContent = e.message; }
     };
   }
   $("send").onclick = async () => {
@@ -163,6 +166,7 @@ async function openAnnotation(id) {
   };
   if (a.has_screenshot) {
     const blob = await (await api(`/api/annotations/${encodeURIComponent(id)}/screenshot`)).blob();
+    if (selected !== id) return; // a different annotation is open now; drop this screenshot
     if (shotUrl) URL.revokeObjectURL(shotUrl);
     shotUrl = URL.createObjectURL(blob);
     $("shot").innerHTML = `<img class="shot" alt="Screenshot of the annotated spot" src="${shotUrl}">`;
