@@ -71,8 +71,8 @@ async function hubFetch(method, path, body, override) {
   try { data = text ? JSON.parse(text) : null; } catch { /* non-JSON body */ }
   if (!res.ok) {
     const detail = data && data.error ? data.error : res.statusText || 'request failed';
-    const msg = res.status === 401 ? 'The hub rejected the token (401). Check it in Options.' : `Hub error ${res.status}: ${detail}`;
-    throw new HubError(msg, res.status);
+    if (res.status === 401) throw new HubError('The hub rejected the token (401). Check it in Options.', 401, 'auth');
+    throw new HubError(`Hub error ${res.status}: ${detail}`, res.status);
   }
   return data;
 }
@@ -353,7 +353,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || !msg || typeof msg.type !== 'string') return false;
   handle(msg, sender).then(
     (data) => sendResponse({ ok: true, ...data }),
-    (err) => sendResponse({ ok: false, error: err.message || String(err), status: err.status || 0 }),
+    (err) => sendResponse({
+      ok: false,
+      error: err.message || String(err),
+      status: err.status || 0,
+      settings: ['not_configured', 'unreachable', 'auth'].includes(err.code),
+    }),
   );
   return true;
 });

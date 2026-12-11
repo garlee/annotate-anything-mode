@@ -46,8 +46,8 @@
     allStatuses: false,
     textMode: false,
     sending: false,
-    draftError: '',
-    threadsError: '',
+    draftError: null,
+    threadsError: null,
     openThreadId: null,
     loadingThreads: false,
   };
@@ -383,7 +383,7 @@ textarea.aa-field::placeholder { color: var(--muted); opacity: .8; }
 
 /* Popover */
 .aa-popover {
-  position: fixed; width: 340px; max-width: calc(100vw - 16px); background: var(--bg); border: 1px solid var(--border);
+  position: fixed; width: 368px; max-width: calc(100vw - 16px); background: var(--bg); border: 1px solid var(--border);
   border-radius: 12px; box-shadow: var(--shadow); padding: 12px; display: flex; flex-direction: column; gap: 10px;
   animation: aa-in 140ms ease-out;
 }
@@ -674,10 +674,14 @@ textarea.aa-field::placeholder { color: var(--muted); opacity: .8; }
     renderPins();
   }
 
-  function errorContent(msg) {
-    if (!msg) return [];
-    const parts = [msg];
-    if (/Options|token|hub URL|reach the hub/i.test(msg)) {
+  // Errors are {text, settings}; `settings` means the fix is in the options page.
+  function errOf(res, fallback) {
+    return { text: (res && res.error) || fallback || 'Something went wrong.', settings: Boolean(res && res.settings) };
+  }
+  function errorContent(err) {
+    if (!err) return [];
+    const parts = [err.text];
+    if (err.settings) {
       parts.push(' ', h('button', { onclick: () => send('options:open') }, 'Open settings'));
     }
     return parts;
@@ -785,7 +789,8 @@ textarea.aa-field::placeholder { color: var(--muted); opacity: .8; }
     popover = { el, selection, mode, draft: opts.draft || null, body, getKind: () => kind };
     els.popLayer.replaceChildren(el);
     positionPopover();
-    setTimeout(() => body.focus({ preventScroll: true }), 0);
+    body.focus({ preventScroll: true });
+    setTimeout(() => { if (popover && popover.body === body) body.focus({ preventScroll: true }); }, 0);
   }
 
   function positionPopover() {
@@ -793,7 +798,7 @@ textarea.aa-field::placeholder { color: var(--muted); opacity: .8; }
     const r = popover.selection ? popover.selection.viewRect() : null;
     placeBox(els.selected, r, Boolean(r));
     const el = popover.el;
-    const w = el.offsetWidth || 340, hgt = el.offsetHeight || 200;
+    const w = el.offsetWidth || 368, hgt = el.offsetHeight || 200;
     const vw = window.innerWidth, vh = window.innerHeight;
     let left, top;
     if (r) {
@@ -862,9 +867,9 @@ textarea.aa-field::placeholder { color: var(--muted); opacity: .8; }
   function applyDraftResult(res) {
     if (res && res.ok && res.drafts) {
       drafts = res.drafts;
-      ui.draftError = '';
+      ui.draftError = null;
     } else if (res && !res.ok) {
-      ui.draftError = res.error;
+      ui.draftError = errOf(res);
     }
     renderPanel();
   }
@@ -923,7 +928,7 @@ textarea.aa-field::placeholder { color: var(--muted); opacity: .8; }
     if (ui.sending) return;
     if (noteTimer) await saveNote();
     ui.sending = true;
-    ui.draftError = '';
+    ui.draftError = null;
     renderDrafts();
     const res = await send('drafts:send');
     ui.sending = false;
@@ -933,7 +938,7 @@ textarea.aa-field::placeholder { color: var(--muted); opacity: .8; }
       toast(`Sent ${n} note${n === 1 ? '' : 's'} to the hub.`);
       refreshThreads();
     } else {
-      ui.draftError = res.error || 'Send failed.';
+      ui.draftError = errOf(res, 'Send failed.');
     }
     renderPanel();
   }
@@ -941,7 +946,7 @@ textarea.aa-field::placeholder { color: var(--muted); opacity: .8; }
   async function loadDrafts() {
     const res = await send('drafts:get');
     if (res.ok) drafts = res.drafts;
-    else ui.draftError = res.error;
+    else ui.draftError = errOf(res);
     renderPanel();
   }
 
@@ -1023,9 +1028,9 @@ textarea.aa-field::placeholder { color: var(--muted); opacity: .8; }
     if (!active) return;
     if (res.ok) {
       threads = res.annotations || [];
-      ui.threadsError = '';
+      ui.threadsError = null;
     } else {
-      ui.threadsError = res.error;
+      ui.threadsError = errOf(res);
     }
     if (ui.openThreadId) {
       const d = await send('thread:get', { id: ui.openThreadId });
@@ -1049,10 +1054,10 @@ textarea.aa-field::placeholder { color: var(--muted); opacity: .8; }
       threadDetail = d.annotation;
       const t = threads.find((x) => x.id === id);
       if (t) t.unread = false;
-      ui.threadsError = '';
+      ui.threadsError = null;
       if (d.annotation.page_url === location.href) revealDraft({ target: d.annotation.target });
     } else {
-      ui.threadsError = d.error;
+      ui.threadsError = errOf(d);
     }
     renderPanel();
   }
@@ -1076,11 +1081,11 @@ textarea.aa-field::placeholder { color: var(--muted); opacity: .8; }
         threadDetail.messages = [...(threadDetail.messages || []), res.message];
         if (threadDetail.status === 'resolved' || threadDetail.status === 'wontfix') threadDetail.status = 'open';
       }
-      ui.threadsError = '';
+      ui.threadsError = null;
       renderPanel();
       refreshThreads();
     } else {
-      ui.threadsError = res.error;
+      ui.threadsError = errOf(res);
       renderPanel();
     }
   }
