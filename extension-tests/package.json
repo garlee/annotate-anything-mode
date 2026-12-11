@@ -1,0 +1,12 @@
+{
+  "name": "annotate-anything-extension-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test --test-concurrency=1 e2e.test.mjs",
+    "icons": "node make-icons.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.63.0"
+  }
+}
