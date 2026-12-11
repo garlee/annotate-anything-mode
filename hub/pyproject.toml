@@ -1,0 +1,30 @@
+[project]
+name = "annotate-hub"
+version = "0.1.0"
+description = "Annotate Anything hub: REST API, MCP endpoint and inbox for page annotations"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "mcp>=2.3.0",
+    "starlette>=1.10.0",
+    "uvicorn>=0.56.0",
+]
+
+[project.scripts]
+annotate-hub = "annotate_hub.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.13.10,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
