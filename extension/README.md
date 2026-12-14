@@ -3,9 +3,9 @@
 Click, drag or select on any web page, write notes, and send them to the Annotate hub in one batch.
 Agents read them from the hub and reply; you see their replies in the Threads tab.
 
-## Install (Mac)
+## Install
 
-1. Copy or clone this repository onto the Mac.
+1. Copy or clone this repository onto the computer where your Chrome runs (on a Mac, e.g. `~/AnnotateAnything`, not Downloads).
 2. Open `chrome://extensions` in Chrome.
 3. Turn on **Developer mode** (top right).
 4. Click **Load unpacked** and choose the `extension` folder.
@@ -17,9 +17,10 @@ The shortcut is **Option+Shift+A**. To change it, open `chrome://extensions/shor
 
 Open the extension's options: right-click the toolbar icon → **Options**, or use the gear button in the panel.
 
-- **Hub URL**: defaults to `https://omarchy.tail8dc11e.ts.net:4477`. Tailscale must be running on the Mac.
+- **Hub URL**: blank by default; you must enter it. Same computer: `http://127.0.0.1:4477`. Over Tailscale:
+  `https://<hub-machine>.<tailnet>.ts.net:4477` (Tailscale must be running on this computer).
 - **Token**: paste the hub token. On the hub machine it is in `~/.config/annotate-hub/token`.
-- **Your name**: the author on your notes and replies (default `gar`).
+- **Your name**: the author on your notes and replies. Blank by default (notes then go out as `me`).
 
 Click **Save**. Chrome asks to allow access to the hub's address; allow it. Then click **Test connection**:
 it reports *Connected*, *401* (the token is wrong) or *Unreachable* (the hub or Tailscale is down).

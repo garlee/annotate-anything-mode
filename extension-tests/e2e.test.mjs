@@ -181,7 +181,7 @@ before(async () => {
     args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`, '--window-size=1280,800', '--force-device-scale-factor=2'],
   });
   sw = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker'));
-  await sw.evaluate((s) => chrome.storage.local.set({ settings: s }), { hubUrl: hub.url, token: TOKEN, author: 'gar' });
+  await sw.evaluate((s) => chrome.storage.local.set({ settings: s }), { hubUrl: hub.url, token: TOKEN, author: 'me' });
 
   page = context.pages()[0] || (await context.newPage());
   page.on('framenavigated', (f) => { if (f === page.mainFrame()) navigations.push(f.url()); });
@@ -276,7 +276,7 @@ test('(e)(f) Send posts one batch with both annotations and screenshots, and dra
   assert.equal(posts.length, 1, 'exactly one batch POST');
   const req = posts[0];
   assert.equal(req.headers.authorization, `Bearer ${TOKEN}`);
-  assert.equal(req.body.author, 'gar');
+  assert.equal(req.body.author, 'me');
   const anns = req.body.annotations;
   assert.equal(anns.length, 2);
   assert.deepEqual(anns.map((a) => a.kind), ['question', 'discuss']);
@@ -462,7 +462,7 @@ test('(g) Threads shows a seeded agent reply with its author, and a reply posts 
   hub.annotations.push({
     id: 'an_seedseed01', batch_id: 'b_seedseed01', created_at: t0, updated_at: t1, project: null,
     page_url: fixtureUrl, page_title: 'Fixture page', origin, kind: 'fix', status: 'open',
-    body: 'Button label is unclear.', author: 'gar',
+    body: 'Button label is unclear.', author: 'me',
     target: { type: 'element', selector: '#action-btn', tag: 'button' }, has_screenshot: false,
   });
   hub.messages.push({ id: 'msg_seedseed01', annotation_id: 'an_seedseed01', author: 'claude-code', role: 'agent', body: 'Renamed it to "Save draft". Does that read better?', created_at: t1 });
@@ -478,7 +478,7 @@ test('(g) Threads shows a seeded agent reply with its author, and a reply posts 
   assert.match(await overlay.text('.aa-msg.agent .aa-msg-body'), /Renamed it to "Save draft"/);
   assert.equal(await overlay.text('.aa-msg.agent .aa-role'), 'Agent');
   assert.equal(await overlay.text('.aa-note'), 'Button label is unclear.');
-  // Agent replies are styled differently from Gar's messages.
+  // Agent replies are styled differently from the reviewer's messages.
   const agentBg = await overlay.eval('.aa-msg.agent', function () { return getComputedStyle(this).backgroundColor; });
   const noteBg = await overlay.eval('.aa-note', function () { return getComputedStyle(this).backgroundColor; });
   assert.notEqual(agentBg, noteBg);
@@ -490,7 +490,7 @@ test('(g) Threads shows a seeded agent reply with its author, and a reply posts 
   const posts = await waitUntil(() => { const p = hub.find('POST', '/api/annotations/an_seedseed01/messages'); return p.length && p; }, { message: 'POST messages' });
   assert.equal(posts.length, 1);
   assert.equal(posts[0].headers.authorization, `Bearer ${TOKEN}`);
-  assert.deepEqual(posts[0].body, { body: 'Yes, ship it.', author: 'gar', role: 'human' });
+  assert.deepEqual(posts[0].body, { body: 'Yes, ship it.', author: 'me', role: 'human' });
   await waitUntil(async () => (await overlay.count('.aa-msg.human')) === 1, { message: 'human message rendered' });
   assert.equal(await overlay.text('.aa-msg.human .aa-msg-body'), 'Yes, ship it.');
 });
@@ -557,4 +557,24 @@ test('(j) a capture is discarded when the sender is no longer the active tab; th
   assert.match(await overlay.text('.aa-noshot'), /no screenshot .* tab changed/);
   await page.keyboard.press('Escape');
   await sw.evaluate((key) => chrome.storage.local.remove(key), `drafts:${origin}`);
+});
+
+test('(g) with no hub URL configured, Send shows the settings hint and makes no request', async () => {
+  const saved = await sw.evaluate(() => chrome.storage.local.get('settings').then((r) => r.settings));
+  await sw.evaluate((s) => chrome.storage.local.set({ settings: { ...s, hubUrl: '' } }), saved);
+  try {
+    if (!(await overlay.present())) await toggle();
+    await overlay.waitVisible('.aa-panel');
+    await seedDrafts(1);
+    const before = hub.requests.length;
+    await overlay.click('.aa-send');
+    await overlay.waitVisible('.aa-draft-error');
+    assert.match(await overlay.text('.aa-draft-error'), /Set the hub URL in Options/);
+    assert.equal(await overlay.count('.aa-draft-error button'), 1, 'Open settings button');
+    assert.equal(hub.requests.length, before, 'no request reached the hub');
+    assert.equal((await overlay.text('.aa-send')).trim(), 'Send 1', 'the draft is kept');
+  } finally {
+    await sw.evaluate((s) => chrome.storage.local.set({ settings: s }), saved);
+    await clearDrafts();
+  }
 });

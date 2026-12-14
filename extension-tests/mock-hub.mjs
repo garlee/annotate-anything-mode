@@ -128,7 +128,7 @@ export async function startMockHub({ token }) {
         hub.annotations.push({
           id, batch_id: batchId, created_at: now, updated_at: now, project: a.project || null,
           page_url: a.page_url, page_title: a.page_title || '', origin: new URL(a.page_url).origin,
-          kind: a.kind, status: 'open', body: a.body, author: body.author || 'gar', target: a.target,
+          kind: a.kind, status: 'open', body: a.body, author: body.author || 'me', target: a.target,
           has_screenshot: Boolean(a.screenshot_png_base64),
         });
       }
@@ -155,7 +155,7 @@ export async function startMockHub({ token }) {
     if ((m = url.pathname.match(/^\/api\/annotations\/([^/]+)\/messages$/)) && req.method === 'POST') {
       const a = hub.annotations.find((x) => x.id === m[1]);
       if (!a) { json(res, 404, { error: 'not found' }); return; }
-      const msg = { id: rid('msg'), annotation_id: a.id, author: body.author || 'gar', role: body.role || 'human', body: body.body, created_at: now };
+      const msg = { id: rid('msg'), annotation_id: a.id, author: body.author || 'me', role: body.role || 'human', body: body.body, created_at: now };
       hub.messages.push(msg);
       json(res, 201, msg);
       return;

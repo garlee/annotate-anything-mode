@@ -1051,7 +1051,7 @@ textarea.aa-field::placeholder { color: var(--muted); opacity: .8; }
         h('span', { class: 'aa-status', 'data-status': a.status }, STATUS_LABEL[a.status] || a.status),
         h('span', { class: 'aa-path', title: a.page_url }, pathOf(a.page_url))),
       h('div', {},
-        h('div', { class: 'aa-msg-meta' }, h('span', { class: 'aa-msg-author' }, a.author || 'gar'), h('span', {}, ago(a.created_at))),
+        h('div', { class: 'aa-msg-meta' }, h('span', { class: 'aa-msg-author' }, a.author || 'me'), h('span', {}, ago(a.created_at))),
         h('div', { class: 'aa-note' }, a.body)),
       h('div', { class: 'aa-msgs' }, msgs.length ? msgs : h('div', { class: 'aa-empty' }, 'No replies yet.')),
       els.replyBox);

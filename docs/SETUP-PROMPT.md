@@ -52,7 +52,7 @@ Back up each config file before editing it, use the commands in `hub/README.md`,
 - Put the `extension/` folder on the computer where my browser runs (on a Mac, use `~/AnnotateAnything`, not
   Downloads).
 - Then walk me through it: `chrome://extensions` → turn on Developer mode → Load unpacked → choose that folder →
-  Details → Extension options → enter the hub URL, the token and my name → Save → Test connection (must say OK).
+  Details → Extension options → enter the hub URL, the token and my name (all three are blank by default, so type them in) → Save → Test connection (must say OK).
 - For each app I'll review, map its address to a project name yourself:
   `PUT /api/projects {"origin": "<app origin>", "project": "<project folder name>"}`.
 

@@ -2,16 +2,16 @@
 
 ## Goal
 
-Gar reviews web apps in Chrome on his MacBook. The agents that build them (Claude Code, Codex, Hermes/Vision)
-run on another machine, `omarchy`, joined by Tailscale. Gar wants to click or drag on any page, write notes,
-send a whole batch at once, and hold a threaded discussion on a specific spot. Every agent harness must be able
-to read the same feedback and reply.
+A reviewer looks at web apps in Chrome. The agents that build them (Claude Code, Codex, Hermes or others) run on
+the same machine or on another one, optionally joined by Tailscale. The reviewer wants to click or drag on any
+page, write notes, send a whole batch at once, and hold a threaded discussion on a specific spot. Every agent
+harness must be able to read the same feedback and reply.
 
 Three parts:
 
-1. **Hub** (`hub/`): one Python process on omarchy. SQLite store, REST API for the extension, an MCP endpoint
+1. **Hub** (`hub/`): one Python process on the hub machine. SQLite store, REST API for the extension, an MCP endpoint
    (streamable HTTP) for agents, and a small inbox web page.
-2. **Extension** (`extension/`): Chrome MV3, plain JS, no build step. Loaded unpacked on the Mac.
+2. **Extension** (`extension/`): Chrome MV3, plain JS, no build step. Loaded unpacked in the reviewer's Chrome.
 3. **Agent hookup**: Claude Code, Codex and Hermes register the hub's MCP endpoint by URL.
 
 Non-goals for v1: mobile, Firefox/Safari, writing into the shared task store, multi-user accounts.
@@ -19,7 +19,7 @@ Non-goals for v1: mobile, Firefox/Safari, writing into the shared task store, mu
 ## Network and security
 
 - Hub binds `127.0.0.1:4477` only. Tailnet devices reach it through
-  `tailscale serve` at `https://omarchy.tail8dc11e.ts.net:4477` (tailnet-only; never Funnel).
+  `tailscale serve` at `https://<hub-machine>.<tailnet>.ts.net:4477` (tailnet-only; never Funnel).
 - The tailnet includes other people's devices, so **every route except `GET /health` requires
   `Authorization: Bearer <token>`**, including `/mcp` and the inbox's API calls. Compare in constant time.
 - Token file default `~/.config/annotate-hub/token`. If missing, the hub generates 32 random bytes (urlsafe
@@ -37,8 +37,8 @@ annotation:
 - `page_url`, `page_title`, `origin` (derived from `page_url` server-side)
 - `kind`: one of `fix`, `question`, `discuss`, `research`
 - `status`: one of `open`, `acknowledged`, `resolved`, `wontfix` (starts `open`)
-- `body`: Gar's note text (required, 1..20000 chars)
-- `author`: string, default `"gar"`
+- `body`: the reviewer's note text (required, 1..20000 chars)
+- `author`: string, default `"me"`
 - `target`: JSON object, stored as given (validated loosely: must be an object, ≤ 50 KB serialized):
   - `type`: `element` | `area` | `text` | `page`
   - `selector`: unique CSS selector (element/text), `tag`, `text_snippet` (≤ 300 chars),
@@ -52,7 +52,7 @@ message (thread on an annotation):
 
 batch: `id` (`"b_" + 10 base32`), `created_at`, `note` (optional overall comment), `author`.
 
-project map: `origin` (e.g. `https://omarchy.tail8dc11e.ts.net:8443`) → `project` (e.g. `anagram-demo-crm`).
+project map: `origin` (e.g. `https://<hub-machine>.<tailnet>.ts.net:8443`) → `project` (e.g. `my-app`).
 
 ## REST API (JSON, all under bearer auth except /health)
 
@@ -112,7 +112,7 @@ before changing anything.
   - **Click** selects that element → popover anchored near it with kind chips (Fix · Question · Discuss ·
     Research, default Fix), a textarea, Add (Cmd/Ctrl+Enter) and Cancel.
   - **Drag** (> 6 px) draws a rectangle → area annotation, same popover.
-  - **Text**: if Gar has a text selection when he presses the shortcut or the toolbar's "Text" button,
+  - **Text**: if the reviewer has a text selection when they press the shortcut or the toolbar's "Text" button,
     annotate that selection (`type: text`, `selected_text`, selector of the common ancestor element).
 - Each added annotation gets a numbered pin at its spot (repositions on scroll/resize). A screenshot of the
   visible tab is captured at add time (`chrome.tabs.captureVisibleTab` in the service worker with the
@@ -124,11 +124,11 @@ before changing anything.
     On success the drafts clear; on failure they stay and the error shows. Drafts persist in
     `chrome.storage.local` keyed by origin, so reloads and navigation do not lose them.
   - **Threads**: annotations already on the hub for this origin (filter: this page / whole site; status
-    open+acknowledged by default, toggle all). Each shows kind, status, Gar's note, and the thread; agent
+    open+acknowledged by default, toggle all). Each shows kind, status, the reviewer's note, and the thread; agent
     replies are visually distinct. Reply box posts a `human` message. Polls every 15 s while the panel is
-    open. The panel header shows a count of threads with agent replies Gar has not opened yet.
-- **Options page**: hub URL (default `https://omarchy.tail8dc11e.ts.net:4477`), token, author name
-  (default `gar`), project for the current origin (writes `PUT /api/projects`), and "Test connection"
+    open. The panel header shows a count of threads with agent replies the reviewer has not opened yet.
+- **Options page**: hub URL (blank by default; e.g. `https://<hub-machine>.<tailnet>.ts.net:4477`), token, author name
+  (blank by default; notes then go out as `me`), project for the current origin (writes `PUT /api/projects`), and "Test connection"
   (calls `/api/projects` with the token and reports OK / 401 / unreachable). Saving the hub URL requests
   the optional host permission for that origin only.
 - All hub calls go through the service worker (`fetch` with the bearer header). Content scripts never see

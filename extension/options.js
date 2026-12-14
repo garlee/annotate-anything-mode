@@ -1,5 +1,5 @@
 // Options page: hub URL, token, author name, and the origin → project map.
-const DEFAULTS = { hubUrl: 'https://omarchy.tail8dc11e.ts.net:4477', token: '', author: 'gar' };
+const DEFAULTS = { hubUrl: '', token: '', author: '' };
 const $ = (id) => document.getElementById(id);
 
 function setStatus(el, text, ok) {
@@ -58,7 +58,7 @@ $('hub-form').addEventListener('submit', async (e) => {
   const settings = {
     hubUrl,
     token: $('token').value.trim(),
-    author: $('author').value.trim() || 'gar',
+    author: $('author').value.trim(),
   };
   await chrome.storage.local.set({ settings });
   $('hubUrl').value = hubUrl;

@@ -23,12 +23,41 @@ Flags (each has an env fallback):
 
 On first start the hub creates the token file (32 random bytes, urlsafe base64, mode 0600, parent
 dir 0700) and prints its path, never the token. Bind 127.0.0.1 only; tailnet devices reach the hub
-through `tailscale serve` at `https://omarchy.tail8dc11e.ts.net:4477` (tailnet-only, never Funnel).
+through `tailscale serve` at `https://<hub-machine>.<tailnet>.ts.net:4477` (tailnet-only, never Funnel).
 
 Run as a service: `annotate-hub.service` is a systemd **user** unit
 (`cp annotate-hub.service ~/.config/systemd/user/ && systemctl --user daemon-reload &&
 systemctl --user enable --now annotate-hub`). It expects this repo at
-`/home/gar/Projects/annotate-anything-mode`; edit `ExecStart` if it lives elsewhere.
+`~/annotate-anything-mode` (the unit uses `%h`, your home directory) and finds `uv` through a login shell;
+edit the project path in `ExecStart` if you cloned it elsewhere.
+
+### macOS (launchd)
+
+Save this as `~/Library/LaunchAgents/com.annotate-hub.plist`, replacing `YOU` with your short user name and the
+project path if needed (launchd does not expand `~`):
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.annotate-hub</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-lc</string>
+    <string>exec uv run --project /Users/YOU/annotate-anything-mode/hub annotate-hub</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>/tmp/annotate-hub.log</string>
+  <key>StandardErrorPath</key><string>/tmp/annotate-hub.log</string>
+</dict>
+</plist>
+```
+
+Load it with `launchctl load ~/Library/LaunchAgents/com.annotate-hub.plist` (unload with `launchctl unload`).
+Check with `curl 127.0.0.1:4477/health`.
 
 ## Auth
 
@@ -54,8 +83,8 @@ missed. Without `since`, only feedback created after the call starts is returned
 
 ## Register with agents
 
-On omarchy use the local URL. From another tailnet machine use
-`https://omarchy.tail8dc11e.ts.net:4477/mcp` instead.
+On the hub machine use the local URL. From another tailnet machine use
+`https://<hub-machine>.<tailnet>.ts.net:4477/mcp` instead.
 
 Claude Code:
 

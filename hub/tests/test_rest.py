@@ -16,7 +16,7 @@ def test_create_batch_and_read_back(hub):
         annotation(kind="question", body="Why is this here?", page_url="https://app.example.test:8443/other",
                    target={"type": "area", "rect": {"x": 1, "y": 2, "width": 30, "height": 40}},
                    screenshot_png_base64=PNG_B64),
-    ], note="overall", author="gar")
+    ], note="overall", author="me")
     assert r.status_code == 201
     body = r.json()
     assert body["batch_id"].startswith("b_") and len(body["batch_id"]) == 12
@@ -27,7 +27,7 @@ def test_create_batch_and_read_back(hub):
     assert [a["id"] for a in listed] == [second, first]  # newest first
     a = listed[1]
     assert a["origin"] == "https://app.example.test:8443"
-    assert a["status"] == "open" and a["author"] == "gar" and a["batch_id"] == body["batch_id"]
+    assert a["status"] == "open" and a["author"] == "me" and a["batch_id"] == body["batch_id"]
     assert a["target"]["selector"] == "#save"
     assert a["has_screenshot"] is False and listed[0]["has_screenshot"] is True
     assert a["message_count"] == 0 and a["last_message_at"] is None and a["last_agent_message"] is None
@@ -185,7 +185,7 @@ def test_messages_and_last_agent_message(hub):
     msg = r.json()
     assert msg["id"].startswith("msg_") and msg["role"] == "agent" and msg["author"] == "codex"
     r = hub.client.post(f"/api/annotations/{aid}/messages", json={"body": "thanks"})
-    assert r.json()["role"] == "human" and r.json()["author"] == "gar"
+    assert r.json()["role"] == "human" and r.json()["author"] == "me"
     detail = hub.client.get(f"/api/annotations/{aid}").json()
     assert [m["body"][:5] for m in detail["messages"]] == ["Done:", "thank"]
     item = hub.client.get("/api/annotations").json()["annotations"][0]

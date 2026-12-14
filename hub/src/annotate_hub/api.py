@@ -172,7 +172,7 @@ async def create_batch(request: Request) -> Response:
     if not isinstance(payload, dict):
         raise Invalid("body must be an object")
     note = text(payload.get("note"), "note", required=False)
-    author = text(payload.get("author"), "author", required=False, max_len=MAX_NAME_CHARS, truncate=True) or "gar"
+    author = text(payload.get("author"), "author", required=False, max_len=MAX_NAME_CHARS, truncate=True) or "me"
     raw_items = payload.get("annotations")
     if not isinstance(raw_items, list) or not 1 <= len(raw_items) <= MAX_BATCH:
         raise Invalid(f"annotations must be a list of 1..{MAX_BATCH} items")
@@ -255,7 +255,7 @@ async def post_message(request: Request) -> Response:
         raise Invalid("body must be an object")
     body = text(payload.get("body"), "body")
     role = choice(payload.get("role", "human"), "role", ROLES)
-    default_author = "gar" if role == "human" else "agent"
+    default_author = "me" if role == "human" else "agent"
     author = text(payload.get("author"), "author", required=False, max_len=MAX_NAME_CHARS, truncate=True) or default_author
     msg = hub.store.add_message(request.path_params["id"], body, author, role)
     if msg is None:

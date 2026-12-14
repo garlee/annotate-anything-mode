@@ -1,14 +1,15 @@
 # systemd user unit for the Annotate Anything hub.
 # Install: cp annotate-hub.service ~/.config/systemd/user/ && systemctl --user daemon-reload
 #          systemctl --user enable --now annotate-hub
+# Edit the --project path below to wherever you cloned this repo (%h is your home directory).
 [Unit]
 Description=Annotate Anything hub (REST + MCP on 127.0.0.1:4477)
 After=network.target
 
 [Service]
-# uv lives under mise; the project path is the main checkout of this repo.
 Type=simple
-ExecStart=/home/gar/.local/share/mise/installs/uv/latest/uv-x86_64-unknown-linux-gnu/uv run --project /home/gar/Projects/annotate-anything-mode/hub annotate-hub
+# A login shell so uv is found on PATH wherever it was installed.
+ExecStart=/bin/sh -lc 'exec uv run --project %h/annotate-anything-mode/hub annotate-hub'
 Restart=on-failure
 RestartSec=3
 

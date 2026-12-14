@@ -4,9 +4,9 @@
 // through a fixed set of message types and never receive the token.
 
 const DEFAULT_SETTINGS = {
-  hubUrl: 'https://omarchy.tail8dc11e.ts.net:4477',
+  hubUrl: '',
   token: '',
-  author: 'gar',
+  author: '',
 };
 const KINDS = ['fix', 'question', 'discuss', 'research'];
 const PAD = 24;
@@ -271,7 +271,7 @@ async function sendDrafts(origin) {
   const batchIds = [];
   let sent = 0;
   for (let i = 0; i < chunks.length; i++) {
-    const payload = { author: s.author || 'gar', annotations: chunks[i].items.map((e) => e.a) };
+    const payload = { author: s.author || 'me', annotations: chunks[i].items.map((e) => e.a) };
     if (i === 0 && note) payload.note = note;
     let result;
     try {
@@ -338,7 +338,7 @@ async function replyThread(id, body) {
   const text = clampText(body, 20000).trim();
   if (!text) throw new HubError('Write a reply first.');
   const s = await getSettings();
-  const msg = await hubFetch('POST', `/api/annotations/${id}/messages`, { body: text, author: s.author || 'gar', role: 'human' });
+  const msg = await hubFetch('POST', `/api/annotations/${id}/messages`, { body: text, author: s.author || 'me', role: 'human' });
   if (msg && msg.created_at) await markSeen(id, msg.created_at);
   return msg;
 }

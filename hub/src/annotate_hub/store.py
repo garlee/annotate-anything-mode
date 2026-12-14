@@ -291,7 +291,7 @@ class Store:
                 "INSERT INTO messages(id, annotation_id, author, role, body, created_at) VALUES(?, ?, ?, ?, ?, ?)",
                 (msg["id"], ann_id, author, role, body, msg["created_at"]),
             )
-            # Gar answering on a closed thread reopens it.
+            # The reviewer answering on a closed thread reopens it.
             if role == "human" and ann["status"] in CLOSED_STATUSES:
                 self.db.execute(
                     "UPDATE annotations SET status = 'open', updated_at = ? WHERE id = ?",

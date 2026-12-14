@@ -1,4 +1,4 @@
-"""The `annotate-hub` MCP server: tools agents use to read Gar's annotations and reply."""
+"""The `annotate-hub` MCP server: tools agents use to read the reviewer's annotations and reply."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from .app import Hub
 
 KIND_GUIDE = (
-    "Each annotation has a `kind` that says what Gar wants: "
+    "Each annotation has a `kind` that says what the reviewer wants: "
     "`fix` = change it; "
     "`question` = answer in the thread (reply), do not change code unless asked; "
     "`discuss` = talk it through in the thread before changing anything; "
@@ -27,7 +27,7 @@ KIND_GUIDE = (
 )
 
 INSTRUCTIONS = (
-    "Annotate Anything hub. Gar clicks or drags on pages of the web apps you build and leaves notes "
+    "Annotate Anything hub. The reviewer clicks or drags on pages of the web apps you build and leaves notes "
     "(annotations), sent in batches. Use list_annotations to see open feedback, get_annotation for the "
     "full target, thread and screenshot, reply to answer in the thread, and set_status to acknowledge or "
     "resolve. Pass your short agent name (claude-code, codex, vision, ...) as `agent`. " + KIND_GUIDE
@@ -94,7 +94,7 @@ def build_mcp(hub: Hub) -> MCPServer:
             for r in rows
         )
 
-    @mcp.tool(description="List Gar's annotations, newest first, one compact line each: id, [kind/status], "
+    @mcp.tool(description="List the reviewer's annotations, newest first, one compact line each: id, [kind/status], "
               "project, page path, target summary, message count, and the note (first 300 chars). "
               "`status` is a comma list (default open,acknowledged; use 'all' for every status). " + KIND_GUIDE,
               structured_output=False)
@@ -118,7 +118,7 @@ def build_mcp(hub: Hub) -> MCPServer:
             return "No matching annotations."
         return "\n".join(_line(a) for a in rows)
 
-    @mcp.tool(description="Get one annotation in full: page, target (selector, tag, snippets, rect), Gar's "
+    @mcp.tool(description="Get one annotation in full: page, target (selector, tag, snippets, rect), the reviewer's "
               "note, the batch's overall note, and the whole thread oldest first; plus the screenshot of "
               "the annotated spot as an image when one exists. " + KIND_GUIDE, structured_output=False)
     async def get_annotation(id: str) -> list[ContentBlock]:
@@ -154,7 +154,7 @@ def build_mcp(hub: Hub) -> MCPServer:
             ann = hub.store.get_annotation(id)
         return _line(ann)
 
-    @mcp.tool(description="Block until Gar sends new feedback: a new annotation, or a new human message on "
+    @mcp.tool(description="Block until the reviewer sends new feedback: a new annotation, or a new human message on "
               "any thread (optionally only for one project). Returns them as JSON with a `cursor`; "
               "{\"timed_out\": true} (plus `cursor`) after timeout_seconds (default 120, max 600) when "
               "nothing arrived. ALWAYS pass the returned `cursor` back as `since` on your next call so "
